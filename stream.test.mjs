@@ -1,0 +1,13 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {streamChunks} from './stream.js';
+const ev=x=>'data: '+JSON.stringify(x)+'\n\n';
+const chunk=(delta,finish_reason=null)=>({choices:[{delta,finish_reason}]});
+const collect=async(r,s,ms)=>{const a=[];for await(const c of streamChunks(r,s,ms))a.push(c);return a};
+test('DONE ends even with open socket',async()=>{const r=new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(ev(chunk({content:'OK'},'stop'))+'data: [DONE]\n\n'))}}));const a=await collect(r,null,100);assert.equal(a.at(-1).type,'finish');assert.equal(a.find(x=>x.type==='block-end').block.text,'OK')});
+test('parallel tools own unique indices',async()=>{const d={tool_calls:[{index:0,id:'a',function:{name:'one',arguments:'{}'}},{index:1,id:'b',function:{name:'two',arguments:'{}'}}]};const a=await collect(new Response(ev(chunk(d,'tool_calls'))+'data: [DONE]\n\n'));assert.deepEqual(a.filter(x=>x.type==='block-end').map(x=>x.index),[0,1])});
+test('last line no newline',async()=>{const a=await collect(new Response(ev(chunk({content:'OK'},'stop')).trim()));assert.equal(a.find(x=>x.type==='text-delta').text,'OK')});
+test('length never dispatches partial tools',async()=>{const a=await collect(new Response(ev(chunk({tool_calls:[{index:0,id:'a',function:{name:'one',arguments:'{'}}]},'length'))+'data: [DONE]\n\n'));assert.equal(a.at(-1).reason.kind,'max-tokens');assert.equal(a.filter(c=>c.type==='block-end'&&c.block.type==='tool-call').length,0)});
+test('inband error rejected',async()=>{await assert.rejects(collect(new Response(ev({error:{message:'bad'}}))),/bad/)});
+test('empty stream rejected',async()=>{await assert.rejects(collect(new Response('data: [DONE]\n\n')),/空响应/)});
+test('truncated response rejected',async()=>{await assert.rejects(collect(new Response(ev(chunk({content:'partial'})))),/完成前断开/)});
+test('idle stream times out',async()=>{await assert.rejects(collect(new Response(new ReadableStream({start(){}})),null,30),/没有数据/)});
+test('abort never emits success',async()=>{const c=new AbortController();c.abort();await assert.rejects(collect(new Response(ev(chunk({content:'OK'},'stop'))),c.signal),/abort|取消/i)});

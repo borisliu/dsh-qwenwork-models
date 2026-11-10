@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "QwenWork Models",
+    "description": "Exposes the chat models of your locally signed-in QwenWork desktop app as a Harness provider. Unofficial local integration, for your own account only."
+  },
+  "section": {
+    "label": "QwenWork Models"
+  }
+}

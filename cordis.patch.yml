@@ -1,0 +1,11 @@
+# 千问办公模型反代 bundle
+#
+# 把本机已登录的千问办公桌面端对话模型注册成 DSH 的模型 provider。
+# 非官方本地集成，仅限本人账号自用；不掺工具、不掺 MCP。
+- insert:
+    - id: qwenwork-models
+      name: '@sanmumu/dsh-qwenwork-models'
+      config:
+        # 千问办公的模型目录没有声明上下文长度，按经验值兜底
+        contextWindow: 200000
+        maxOutputTokens: 8192

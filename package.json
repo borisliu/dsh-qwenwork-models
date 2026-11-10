@@ -1,0 +1,59 @@
+{
+  "name": "@sanmumu/dsh-qwenwork-models",
+  "version": "1.6.0",
+  "type": "module",
+  "description": "Unofficial local integration that exposes a locally signed-in QwenWork desktop app's chat models as a DeepSeek Harness LLM provider. For your own account only.",
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "qwen",
+    "llm-provider",
+    "local"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sanmumu-325/dsh-qwenwork-models.git"
+  },
+  "homepage": "https://github.com/sanmumu-325/dsh-qwenwork-models#readme",
+  "bugs": {
+    "url": "https://github.com/sanmumu-325/dsh-qwenwork-models/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "stream.js",
+    "credentials.js",
+    "pool.js",
+    "pool-http.js",
+    "vault.js",
+    "web-login.js",
+    "balance.js",
+    "watchdog.js",
+    "model-settings.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "PUBLISHING.md"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": ["slots", "locale"]
+    }
+  }
+}
