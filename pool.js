@@ -1,6 +1,11 @@
 import {createHash} from 'node:crypto'
 import {createCredentialManager} from './credentials.js'
 import {createBalanceReader} from './balance.js'
+import {IS_WINDOWS} from './safe-storage.js'
+
+/** 凭证落盘方式的名字，给设置面板显示。 */
+const STORAGE_LABEL = IS_WINDOWS ? 'Windows DPAPI' : '本机 AES-256-GCM（密钥 0600）'
+
 export function createAccountPool({load,save,desktop,now=Date.now,fetchImpl=fetch}) {
   const saved=load(), rows=saved.accounts ?? [], managers=new Map(), sticky=new Map()
   let cursor=0, preferred=saved.preferred ?? 'auto'
@@ -14,7 +19,7 @@ export function createAccountPool({load,save,desktop,now=Date.now,fetchImpl=fetc
   }
   function find(id){const row=rows.find(r=>r.id===id);if(!row)throw Error('账号不存在');return row}
   return {
-    status(){const active=preferred==='auto'?null:rows.find(r=>r.id===preferred)??null;return {strategy:active?'fixed-preferred':'session-sticky',preferred,preferredValid:preferred==='auto'||active!==null,storage:'Windows DPAPI',accounts:rows.map(r=>({id:r.id,label:r.label,enabled:r.enabled,preferred:r.id===preferred,state:state(r),balance:r.balance??{state:'unknown',remaining:null,checkedAt:null,message:'尚未查询'},expiresAt:new Date(r.credential.expiresAtMs).toISOString(),cooldownUntil:r.cooldownUntil>now()?new Date(r.cooldownUntil).toISOString():null,lastError:r.lastError??null,...manager(r).status()}))}},
+    status(){const active=preferred==='auto'?null:rows.find(r=>r.id===preferred)??null;return {strategy:active?'fixed-preferred':'session-sticky',preferred,preferredValid:preferred==='auto'||active!==null,storage:STORAGE_LABEL,accounts:rows.map(r=>({id:r.id,label:r.label,enabled:r.enabled,preferred:r.id===preferred,state:state(r),balance:r.balance??{state:'unknown',remaining:null,checkedAt:null,message:'尚未查询'},expiresAt:new Date(r.credential.expiresAtMs).toISOString(),cooldownUntil:r.cooldownUntil>now()?new Date(r.cooldownUntil).toISOString():null,lastError:r.lastError??null,...manager(r).status()}))}},
     setPreferred(id){if(id!=='auto')find(id);preferred=id;sticky.clear();persist();return {preferred}},
     sessions(){return [...new Set(sticky.values())].map(accountId=>({accountId,label:rows.find(r=>r.id===accountId)?.label??accountId}))},
     async capture(label){return this.addCredential(await desktop(),label)},
