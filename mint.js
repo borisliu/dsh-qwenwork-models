@@ -20,8 +20,10 @@ export function clientIdentityHeaders(appVersion = '2.2.1', releaseVersion = '26
     'X-QwenWork-Version': appVersion,
     'X-QwenWork-Release-Version': releaseVersion,
     'X-QwenWork-Build': releaseVersion,
+    // 这里描述的是签发登录态的那个桌面端，而不是当前跑插件的机器：
+    // 千问办公桌面端只有 Windows 版，所以这个值固定是 win32。
     'X-QwenWork-Platform': 'win32',
-    'X-QwenWork-Arch': process.arch,
+    'X-QwenWork-Arch': 'x64',
     'X-QwenWork-Channel': 'stable',
     'X-QwenWork-App-Mode': 'qwork',
   }

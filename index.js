@@ -38,7 +38,7 @@ import { createWatchdog } from './watchdog.js'
 import { createModelSettings, DEFAULT_CONTEXT_WINDOW } from './model-settings.js'
 import { createCatalog, ANTHROPIC } from './catalog.js'
 import { createMinter } from './mint.js'
-import { osCryptKey, safeStorageDecrypt } from './safe-storage.js'
+import { osCryptKey, safeStorageDecrypt, pluginDataDir } from './safe-storage.js'
 import {
   buildOpenAiMessages,
   buildOpenAiTools,
@@ -49,7 +49,7 @@ import {
 let modelSettings = null
 function models() {
   if (!modelSettings) {
-    const file = path.join(process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local'), 'dsh-qwenwork-models', 'models.dpapi')
+    const file = path.join(pluginDataDir(), 'models.dpapi')
     const vault = createVault(file)
     modelSettings = createModelSettings({load: () => vault.loadFrom(file, {version: 1, models: {}}), save: state => vault.saveTo(file, state)})
   }
@@ -160,7 +160,7 @@ const credentialManager = createCredentialManager({
 let pool
 function accountPool() {
   if (!pool) {
-    const vault = createVault(path.join(process.env.LOCALAPPDATA ?? path.join(homedir(),'AppData','Local'), 'dsh-qwenwork-models', 'accounts.dpapi'))
+    const vault = createVault(path.join(pluginDataDir(), 'accounts.dpapi'))
     pool = createAccountPool({load:()=>vault.load(),save:s=>vault.save(s),desktop:async()=>credentialManager.get()})
   }
   return pool

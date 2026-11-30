@@ -14,10 +14,33 @@ const APPDATA = process.env.APPDATA ?? path.join(homedir(), 'AppData', 'Roaming'
 export const DESKTOP_ROAMING = path.join(APPDATA, 'QwenWorkCN')
 
 /**
+ * 桌面端凭证只存在于 Windows。
+ * 千问办公桌面端只有 Windows 版，它的凭证文件又用 Windows DPAPI 保护，
+ * 所以 Linux/macOS 上走不了「读取桌面端凭证」这条路——那边请用「网页登录」添加账号。
+ * 这个判断放在最前面，免得用户在别的系统上看到「DPAPI 解不开」这种误导性报错。
+ */
+export function assertDesktopCredentialSupport(platform = process.platform) {
+  if (platform !== 'win32') {
+    throw new Error('读取千问办公桌面端凭证依赖 Windows DPAPI，当前系统是 ' + platform +
+      '。千问办公桌面端只有 Windows 版；在这类系统上请改用「网页登录」添加账号。')
+  }
+}
+
+/** 插件自己的数据目录：Windows 用 LOCALAPPDATA，其他平台按 XDG 约定。 */
+export function pluginDataDir(name = 'dsh-qwenwork-models') {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local'), name)
+  }
+  const base = process.env.XDG_DATA_HOME ?? path.join(homedir(), '.local', 'share')
+  return path.join(base, name)
+}
+
+/**
  * DPAPI 解包必须走 Windows 的 CryptUnprotectData，Node 没有内置绑定。
  * 用 -EncodedCommand 传脚本：一是不用临时文件，二是不受命令行转义和执行策略影响。
  */
-export function dpapiUnprotect(blob) {
+export function dpapiUnprotect(blob, platform = process.platform) {
+  assertDesktopCredentialSupport(platform)
   const script = [
     'Add-Type -AssemblyName System.Security',
     '$in=[Convert]::FromBase64String($env:DSH_DPAPI_BLOB)',
@@ -43,7 +66,8 @@ export function dpapiUnprotect(blob) {
 let cachedOsCryptKey = null
 
 /** 取 safeStorage 主密钥（32 字节）。unprotect 可注入，便于离线测试。 */
-export function osCryptKey({ unprotect = dpapiUnprotect, localStatePath, useCache = true } = {}) {
+export function osCryptKey({ unprotect = dpapiUnprotect, localStatePath, useCache = true, platform = process.platform } = {}) {
+  assertDesktopCredentialSupport(platform)
   if (useCache && cachedOsCryptKey) return cachedOsCryptKey
   const file = localStatePath ?? path.join(DESKTOP_ROAMING, 'Local State')
   let state
@@ -93,7 +117,8 @@ export function safeStorageDecrypt(file, key) {
  * 读桌面端登录态（auth-v2.dat）。
  * 旗舰版部署里这里记的是 premiumIam 登录域：token、账号信息、网关地址。
  */
-export function readDesktopAuth({ key, authPath } = {}) {
+export function readDesktopAuth({ key, authPath, platform = process.platform } = {}) {
+  assertDesktopCredentialSupport(platform)
   const file = authPath ?? path.join(DESKTOP_ROAMING, 'auth-v2.dat')
   const masterKey = key ?? osCryptKey()
   let auth

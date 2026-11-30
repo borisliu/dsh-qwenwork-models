@@ -77,7 +77,7 @@ export function createCredentialManager({read, mint, fetchImpl = fetch, now = Da
 
 /**
  * 允许续签的域名：厂商自己的部署域名。
- * 旗舰版部署常见形如 gehua.vpc.qwenwork.cn（*.qwenwork.cn 子域），
+ * 旗舰版部署常见形如 <租户>.vpc.qwenwork.cn（*.qwenwork.cn 子域），
  * 也可能是客户专属的 *.mulerun.cn。
  */
 function allowedHost(url) {
