@@ -1,5 +1,6 @@
 node_modules/
 *.tgz
+*.tar.gz
 _pack/
 *.log
 .mcode/

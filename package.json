@@ -22,6 +22,7 @@
     "url": "https://github.com/sanmumu-325/dsh-qwenwork-models/issues"
   },
   "engines": {
+    "node": "^22.19.0 || >=24.0.0",
     "dsh": ">=0.2.1-rc.2"
   },
   "exports": {
@@ -38,6 +39,7 @@
     "catalog.js",
     "mint.js",
     "safe-storage.js",
+    "keyring.js",
     "credentials.js",
     "pool.js",
     "pool-http.js",
@@ -55,10 +57,15 @@
     "PUBLISHING.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
-      "inject": ["slots", "locale"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   }
 }

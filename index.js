@@ -38,7 +38,9 @@ import { createWatchdog } from './watchdog.js'
 import { createModelSettings, DEFAULT_CONTEXT_WINDOW } from './model-settings.js'
 import { createCatalog, ANTHROPIC } from './catalog.js'
 import { createMinter } from './mint.js'
-import { osCryptKey, safeStorageDecrypt, pluginDataDir } from './safe-storage.js'
+
+import { osCryptKey, safeStorageDecrypt, PLUGIN_DATA_DIR } from './safe-storage.js'
+
 import {
   buildOpenAiMessages,
   buildOpenAiTools,
@@ -49,7 +51,9 @@ import {
 let modelSettings = null
 function models() {
   if (!modelSettings) {
-    const file = path.join(pluginDataDir(), 'models.dpapi')
+
+    const file = path.join(PLUGIN_DATA_DIR, 'models.dpapi')
+
     const vault = createVault(file)
     modelSettings = createModelSettings({load: () => vault.loadFrom(file, {version: 1, models: {}}), save: state => vault.saveTo(file, state)})
   }
@@ -99,6 +103,8 @@ function credentialHint() {
 function loadCredential() {
   const cachePath = firstExisting(MAAS_CACHE_CANDIDATES)
   if (!cachePath) return null
+  // Windows 用 DPAPI 解 os_crypt 主密钥；Linux 用钥匙环里的密码派生 AES-128 密钥。
+  // 两种平台都只读桌面端写下的缓存，不改写、不代为登录。
   let key
   try {
     key = osCryptKey()
@@ -106,9 +112,12 @@ function loadCredential() {
     throw new Error(cause instanceof Error ? cause.message : String(cause))
   }
 
+  // Windows 上是 v10（AES-256-GCM），Linux 上是 v11（AES-128-CBC）；
+  // safeStorageDecrypt 自己按文件头分派，这里只挡住不认识的格式。
   const raw = readFileSync(cachePath)
-  if (raw.subarray(0, 3).toString() !== 'v10') {
-    throw new Error('模型凭证缓存不是 Electron v10 格式。' + credentialHint())
+  const version = raw.subarray(0, 3).toString()
+  if (version !== 'v10' && version !== 'v11') {
+    throw new Error('模型凭证缓存不是 Electron v10/v11 格式。' + credentialHint())
   }
 
   let parsed
@@ -160,7 +169,9 @@ const credentialManager = createCredentialManager({
 let pool
 function accountPool() {
   if (!pool) {
-    const vault = createVault(path.join(pluginDataDir(), 'accounts.dpapi'))
+
+    const vault = createVault(path.join(PLUGIN_DATA_DIR, 'accounts.dpapi'))
+
     pool = createAccountPool({load:()=>vault.load(),save:s=>vault.save(s),desktop:async()=>credentialManager.get()})
   }
   return pool
