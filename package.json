@@ -1,6 +1,6 @@
 {
   "name": "@sanmumu/dsh-qwenwork-models",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "Unofficial local integration that exposes a locally signed-in QwenWork desktop app's chat models as a DeepSeek Harness LLM provider. For your own account only.",
   "icon": "./icon.svg",
@@ -33,6 +33,11 @@
   "files": [
     "index.js",
     "stream.js",
+    "anthropic.js",
+    "messages.js",
+    "catalog.js",
+    "mint.js",
+    "safe-storage.js",
     "credentials.js",
     "pool.js",
     "pool-http.js",

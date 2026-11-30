@@ -11,13 +11,13 @@ export function createModelSettings({load, save}) {
   const persist = () => save({version: 1, models})
   return {
     list() { return {...models} },
-    /** 返回该模型的有效配置；没有配置时用兜底值。 */
-    get(id) {
+    /** 返回该模型的有效配置；没有配置时用兜底值（兜底值来自模型目录）。 */
+    get(id, fallback = {}) {
       const entry = models[id]
       return {
         enabled: entry ? entry.enabled !== false : true,
-        contextWindow: entry?.contextWindow ?? null,
-        inputModalities: entry?.inputModalities ?? ['text'],
+        contextWindow: entry?.contextWindow ?? fallback.contextWindow ?? null,
+        inputModalities: entry?.inputModalities ?? fallback.inputModalities ?? ['text'],
       }
     },
     update(id, patch) {

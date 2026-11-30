@@ -7,10 +7,13 @@
  *     → POST {gateway}/api/desktop-sessions  换 MaaS access key
  *     → 结果缓存在 %USERPROFILE%\.qwenworkcn\engine-maas-key.dat
  *     → OpenAI 兼容端点 {baseUrl}/chat/completions
+ *                 或 Anthropic 端点 {baseUrl}/messages
  *
- * 本插件读懂那份缓存：Electron 的 v10 格式（AES-256-GCM），密钥由 DPAPI
- * 包在 QwenWorkCN\Local State 的 os_crypt.encrypted_key 里。解出来之后，
- * 把千问办公的模型挂成 provider `qwenwork`。
+ * 旗舰版（premiumIam 专属部署）有两条链路上的变化，这里都要照顾到：
+ *  - 模型清单不再是固定三个：服务端下发 9 个模型，其中 5 个走 OpenAI 兼容协议、
+ *    4 个走 Anthropic Messages 协议，同一个 id 在两个端点上的结果不一样。
+ *  - 磁盘缓存里的 MaaS key 只有约 2 小时有效期，过期后连续签接口也救不回来；
+ *    登录态是长期的，所以凭证过期时用登录态重新签发，客户端没开也能继续用。
  *
  * 三条刻意为之的边界：
  *  - 使用 access-tokens/exchange 到期前自动续签；原授权过期或失效时提示恢复登录，
@@ -24,9 +27,8 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { createDecipheriv } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
 import { streamChunks } from './stream.js'
+import { anthropicChunks } from './anthropic.js'
 import { createCredentialManager } from './credentials.js'
 import { createAccountPool } from './pool.js'
 import { createVault } from './vault.js'
@@ -34,6 +36,16 @@ import { poolHandler } from './pool-http.js'
 import { createWebLogin } from './web-login.js'
 import { createWatchdog } from './watchdog.js'
 import { createModelSettings, DEFAULT_CONTEXT_WINDOW } from './model-settings.js'
+import { createCatalog, ANTHROPIC } from './catalog.js'
+import { createMinter } from './mint.js'
+import { osCryptKey, safeStorageDecrypt } from './safe-storage.js'
+import {
+  buildOpenAiMessages,
+  buildOpenAiTools,
+  buildAnthropicMessages,
+  buildAnthropicTools,
+} from './messages.js'
+
 let modelSettings = null
 function models() {
   if (!modelSettings) {
@@ -53,31 +65,15 @@ export const inject = ['llm']
 const PROVIDER = 'qwenwork'
 const DISPLAY_NAME = '千问办公'
 
-const LOCAL_STATE_CANDIDATES = [
-  process.env.APPDATA ? path.join(process.env.APPDATA, 'QwenWorkCN', 'Local State') : '',
-  path.join(homedir(), 'AppData', 'Roaming', 'QwenWorkCN', 'Local State'),
-].filter(Boolean)
-
 const MAAS_CACHE_CANDIDATES = [
   path.join(homedir(), '.qwenworkcn', 'engine-maas-key.dat'),
   process.env.USERPROFILE ? path.join(process.env.USERPROFILE, '.qwenworkcn', 'engine-maas-key.dat') : '',
 ].filter(Boolean)
 
-/** 过期前留一分钟余量，避免边界上把请求发出去再失败。 */
-const EXPIRY_SKEW_MS = 60_000
-
 const DEFAULT_BASE_URL = 'https://api9.qwenwork.cn/v1'
 
-/**
- * 兜底模型目录。上游 /models 返回 404（它不提供目录发现），所以这份就是
- * 实际可选清单 —— 三个都已实测可对话。
- * vision 为真机探测结果：给模型发 64×64 纯色 PNG，看它能否正确说出颜色。
- */
-const KNOWN_MODELS = [
-  { id: 'qwen3.8-max', name: 'Qwen 3.8 Max', vision: true },
-  { id: 'qwen3.7-plus', name: 'Qwen 3.7 Plus', vision: true },
-  { id: 'glm-5.2', name: 'GLM 5.2', vision: false },
-]
+/** 模型目录：内置表是实测结论，桌面端日志里的服务端目录用来补新模型。 */
+const catalog = createCatalog()
 
 function firstExisting(candidates) {
   for (const candidate of candidates) {
@@ -92,82 +88,32 @@ function firstExisting(candidates) {
   return null
 }
 
-/** DPAPI 解包必须走 Windows 的 CryptUnprotectData，Node 没有内置绑定。 */
-function dpapiUnprotect(blob) {
-  const script = [
-    'Add-Type -AssemblyName System.Security',
-    '$in=[Convert]::FromBase64String($env:DSH_DPAPI_BLOB)',
-    '$out=[System.Security.Cryptography.ProtectedData]::Unprotect($in,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
-    '[Convert]::ToBase64String($out)',
-  ].join('; ')
-  const stdout = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8',
-    env: { ...process.env, DSH_DPAPI_BLOB: blob.toString('base64') },
-    windowsHide: true,
-    timeout: 10000,
-  })
-  return Buffer.from(stdout.trim(), 'base64')
-}
-
 function credentialHint() {
   return '请先启动「千问办公」桌面端并登录，在里面随便发一句话让它换取模型凭证，然后重试。'
 }
 
 /**
  * 读一次当前可用的凭证。每次调用都现读：千问办公重签后 key 和 baseUrl 都会变。
- * 返回 { accessKey, baseUrl, expiresAtMs }。
+ * 返回 { accessKey, baseUrl, expiresAtMs }。读不到就返回 null，交给上层走重新签发。
  */
 function loadCredential() {
   const cachePath = firstExisting(MAAS_CACHE_CANDIDATES)
-  if (!cachePath) {
-    throw new Error('找不到千问办公的模型凭证（~/.qwenworkcn/engine-maas-key.dat）。' + credentialHint())
-  }
-  const localStatePath = firstExisting(LOCAL_STATE_CANDIDATES)
-  if (!localStatePath) {
-    throw new Error('找不到 QwenWork 的 Local State，无法解密模型凭证。请确认千问办公已在这台机器上启动过。')
-  }
-
-  let state
+  if (!cachePath) return null
+  let key
   try {
-    state = JSON.parse(readFileSync(localStatePath, 'utf8'))
+    key = osCryptKey()
   } catch (cause) {
-    throw new Error('读不了 QwenWork 的 Local State：' + (cause instanceof Error ? cause.message : String(cause)))
-  }
-
-  const encoded = state?.os_crypt?.encrypted_key
-  if (typeof encoded !== 'string' || encoded === '') {
-    throw new Error('QwenWork 的 Local State 里没有 os_crypt.encrypted_key，无法解出模型密钥。')
-  }
-  const wrapped = Buffer.from(encoded, 'base64')
-  if (wrapped.subarray(0, 5).toString() !== 'DPAPI') {
-    throw new Error('QwenWork 的 os_crypt 密钥不是预期的 DPAPI 封装格式。')
-  }
-
-  let osCryptKey
-  try {
-    osCryptKey = dpapiUnprotect(wrapped.subarray(5))
-  } catch (cause) {
-    throw new Error('DPAPI 解不开 QwenWork 的模型密钥（通常意味着这份凭证属于另一个 Windows 用户）。' +
-      (cause instanceof Error ? ' 原因：' + cause.message : ''))
-  }
-  if (osCryptKey.length !== 32) {
-    throw new Error('解出的 os_crypt 密钥长度不是 32 字节，环境不符合预期。')
+    throw new Error(cause instanceof Error ? cause.message : String(cause))
   }
 
   const raw = readFileSync(cachePath)
   if (raw.subarray(0, 3).toString() !== 'v10') {
     throw new Error('模型凭证缓存不是 Electron v10 格式。' + credentialHint())
   }
-  const nonce = raw.subarray(3, 15)
-  const sealed = raw.subarray(15)
-  const tag = sealed.subarray(sealed.length - 16)
-  const cipher = sealed.subarray(0, sealed.length - 16)
 
   let parsed
   try {
-    const decipher = createDecipheriv('aes-256-gcm', osCryptKey, nonce)
-    decipher.setAuthTag(tag)
-    parsed = JSON.parse(Buffer.concat([decipher.update(cipher), decipher.final()]).toString('utf8'))
+    parsed = JSON.parse(safeStorageDecrypt(cachePath, key))
   } catch {
     throw new Error('模型凭证缓存解不开或已损坏。' + credentialHint())
   }
@@ -191,12 +137,26 @@ function loadCredential() {
     ? value.baseUrl.trim().replace(/\/+$/, '')
     : DEFAULT_BASE_URL
 
-  return { accessKey: value.accessKey, baseUrl, expiresAtMs, ttlMs: value.ttlMs ?? 7200000,
-    accountIdentity: String(parsed.identityFingerprint ?? ''),
-    identity: String(parsed.identityFingerprint ?? '') + '|' + String(value.maasSessionId ?? '') }
+  const fingerprint = String(parsed.identityFingerprint ?? '')
+  const sessionId = String(value.maasSessionId ?? '')
+  return {
+    accessKey: value.accessKey,
+    baseUrl,
+    expiresAtMs,
+    ttlMs: value.ttlMs ?? 7200000,
+    accountIdentity: fingerprint,
+    identity: fingerprint + '|' + sessionId,
+    maasSessionId: sessionId,
+  }
 }
 
-const credentialManager = createCredentialManager({read: loadCredential})
+/** 用桌面端登录态重新签发一张 MaaS 凭证（只在磁盘缓存不可用时用）。 */
+const minter = createMinter()
+
+const credentialManager = createCredentialManager({
+  read: loadCredential,
+  mint: async () => minter.mint(),
+})
 let pool
 function accountPool() {
   if (!pool) {
@@ -218,81 +178,20 @@ function retryPolicy() {
   }
 }
 
-function contentText(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(part => part?.type === 'text' && typeof part.text === 'string')
-    .map(part => part.text)
-    .join('')
+/** 目录里的模型（内置表 + 桌面端日志里的服务端目录）。 */
+function providerModels() {
+  return catalog.refresh()
 }
 
-/** 把 Harness 的消息形状摊平成 OpenAI 兼容的 messages。 */
-function buildMessages(system, messages) {
-  const out = []
-  if (typeof system === 'string' && system !== '') out.push({ role: 'system', content: system })
-
-  for (const message of messages ?? []) {
-    const role = message?.role
-    if (role === 'system' || role === 'developer') {
-      const text = contentText(message.content)
-      if (text !== '') out.push({ role: 'system', content: text })
-      continue
-    }
-    if (role === 'tool') {
-      out.push({
-        role: 'tool',
-        tool_call_id: String(message.toolCallId ?? ''),
-        content: contentText(message.content),
-      })
-      continue
-    }
-    if (role === 'assistant') {
-      const text = contentText(message.content)
-      const calls = (Array.isArray(message.content) ? message.content : [])
-        .filter(part => part?.type === 'tool-call')
-      const reasoning = (Array.isArray(message.content) ? message.content : []).filter(p => p?.type === 'reasoning').map(p => p.text ?? '').join('')
-      const entry = { role: 'assistant', content: text, ...(reasoning ? { reasoning_content: reasoning } : {}) }
-      if (calls.length > 0) {
-        entry.tool_calls = calls.map(call => ({
-          id: String(call.id ?? ''),
-          type: 'function',
-          function: {
-            name: String(call.name ?? ''),
-            arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments ?? {}),
-          },
-        }))
-      }
-      out.push(entry)
-      continue
-    }
-    const text = contentText(message?.content)
-    if (text !== '') out.push({ role: 'user', content: text })
-  }
-  return out
+/** 模型的默认输入类型：目录说支持图片就带上图片。 */
+function defaultModalities(entry) {
+  return entry?.vision ? ['text', 'image'] : ['text']
 }
-
-function buildTools(tools) {
-  if (!Array.isArray(tools) || tools.length === 0) return undefined
-  return tools.map(tool => ({
-    type: 'function',
-    function: {
-      name: tool.name,
-      description: tool.description ?? '',
-      parameters: tool.parameters ?? { type: 'object', properties: {} },
-    },
-  }))
-}
-
-/**
- * 把上游 OpenAI 兼容的 SSE 流转成 Harness 的 StreamChunk 序列。
- * 处理文本、推理、工具调用三种增量，最后补 usage 与 finish。
- */
 
 function createAdapter(settings) {
   const contextWindow = Number.isInteger(settings?.contextWindow) && settings.contextWindow > 0
     ? settings.contextWindow
-    : 200000
+    : DEFAULT_CONTEXT_WINDOW
   const defaultMaxTokens = Number.isSafeInteger(settings?.maxOutputTokens) && settings.maxOutputTokens > 0
     ? settings.maxOutputTokens
     : 8192
@@ -320,28 +219,29 @@ function createAdapter(settings) {
       // 一致、id/name 非空且 id 不重复，任一项不合格整张目录都会作废。
       // 关闭的模型不进目录，因此不出现在模型选择器里。
       const configured = models()
-      return KNOWN_MODELS
+      return providerModels()
         .filter(entry => configured.get(entry.id).enabled)
         .map(entry => {
-          const cfg = configured.get(entry.id)
+          const cfg = configured.get(entry.id, { inputModalities: defaultModalities(entry) })
+          const modalities = cfg.inputModalities
           return {
             provider,
             id: entry.id,
             name: entry.name,
-            ...(cfg.inputModalities.length > 1 ? { inputModalities: cfg.inputModalities } : {}),
+            ...(modalities.length > 1 ? { inputModalities: modalities } : {}),
           }
         })
     },
 
     async resolveModel(provider, model) {
-      const known = KNOWN_MODELS.find(entry => entry.id === model)
-      const cfg = models().get(model)
+      const entry = catalog.get(model)
+      const cfg = models().get(model, { inputModalities: defaultModalities(entry) })
       return {
         provider,
         id: model,
-        name: known?.name ?? model,
+        name: entry?.name ?? model,
         inputModalities: cfg.inputModalities,
-        context: { contextWindow: cfg.contextWindow ?? contextWindow },
+        context: { contextWindow: cfg.contextWindow ?? entry?.contextWindow ?? contextWindow },
         defaultMaxTokens,
       }
     },
@@ -361,28 +261,60 @@ function createAdapter(settings) {
       let credential = selected.credential
       const requestSignal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(settings.requestTimeoutMs ?? 180000)])
 
-      const body = {
-        model: options.model,
-        messages: buildMessages(options.system, options.messages),
-        stream: true,
-        stream_options: { include_usage: true },
-      }
-      const tools = buildTools(options.tools)
-      if (tools !== undefined) body.tools = tools
-      if (typeof options.temperature === 'number') body.temperature = options.temperature
-      if (typeof options.maxTokens === 'number' && options.maxTokens > 0) body.max_tokens = options.maxTokens
+      const entry = catalog.get(options.model)
+      // 旗舰版里同一个模型可能只认一种协议，协议不对上游会判 invalid_model_id。
+      const useAnthropic = entry?.protocol === ANTHROPIC
+      const base = credential.baseUrl.replace(/\/+$/, '')
+      const url = base + (useAnthropic ? '/messages' : '/chat/completions')
 
-      let response
-      try {
-        for (;;) {
-        response = await fetch(credential.baseUrl + '/chat/completions', {
-          method: 'POST',
-          headers: {
+      const headers = useAnthropic
+        ? {
+            'content-type': 'application/json',
+            accept: 'text/event-stream',
+            'user-agent': 'deepseek-harness/0.2.1-rc.2 (+https://github.com/deepseek-ai/deepseek-harness)',
+            'x-api-key': credential.accessKey,
+            authorization: 'Bearer ' + credential.accessKey,
+            'anthropic-version': '2023-06-01',
+          }
+        : {
             'content-type': 'application/json',
             accept: 'text/event-stream',
             'user-agent': 'deepseek-harness/0.2.1-rc.2 (+https://github.com/deepseek-ai/deepseek-harness)',
             authorization: 'Bearer ' + credential.accessKey,
-          },
+          }
+
+      let body
+      if (useAnthropic) {
+        const built = buildAnthropicMessages(options.system, options.messages)
+        body = {
+          model: options.model,
+          messages: built.messages,
+          max_tokens: typeof options.maxTokens === 'number' && options.maxTokens > 0 ? options.maxTokens : defaultMaxTokens,
+          stream: true,
+        }
+        if (built.system !== '') body.system = built.system
+        const tools = buildAnthropicTools(options.tools)
+        if (tools !== undefined) body.tools = tools
+        if (typeof options.temperature === 'number') body.temperature = options.temperature
+      } else {
+        body = {
+          model: options.model,
+          messages: buildOpenAiMessages(options.system, options.messages),
+          stream: true,
+          stream_options: { include_usage: true },
+        }
+        const tools = buildOpenAiTools(options.tools)
+        if (tools !== undefined) body.tools = tools
+        if (typeof options.temperature === 'number') body.temperature = options.temperature
+        if (typeof options.maxTokens === 'number' && options.maxTokens > 0) body.max_tokens = options.maxTokens
+      }
+
+      let response
+      try {
+        for (;;) {
+        response = await fetch(url, {
+          method: 'POST',
+          headers,
           body: JSON.stringify(body),
           signal: requestSignal,
           redirect: 'error',
@@ -406,10 +338,19 @@ function createAdapter(settings) {
           throw new Error('千问办公拒绝了模型请求（HTTP ' + response.status + '）：凭证可能刚过期。' +
             credentialHint() + (detail === '' ? '' : ' 上游说明：' + detail))
         }
+        if (response.status === 400 && detail.includes('invalid_model_id')) {
+          throw new Error('旗舰版网关不认这个模型 id（' + options.model + '）：' +
+            '它可能只开放了另一种协议，或不在当前账号的模型目录里。' +
+            (entry ? '当前目录里它的协议是 ' + entry.protocol + '。' : '') + ' 上游说明：' + detail)
+        }
         throw new Error('千问办公模型通道返回 HTTP ' + response.status +
           (detail === '' ? '' : '：' + detail))
       }
 
+      if (useAnthropic) {
+        yield* anthropicChunks(response, requestSignal, settings.idleTimeoutMs ?? 90000)
+        return
+      }
       yield* streamChunks(response, requestSignal, settings.idleTimeoutMs ?? 90000)
     },
   }
@@ -452,6 +393,19 @@ export function apply(ctx, config) {
       }
     }
 
+    const modelRows = () => providerModels().map(entry => {
+      const cfg = models().get(entry.id, { inputModalities: defaultModalities(entry) })
+      return {
+        id: entry.id,
+        name: entry.name,
+        protocol: entry.protocol,
+        vision: entry.vision === true,
+        reasoning: entry.reasoning === true,
+        defaultContextWindow: entry.contextWindow,
+        ...cfg,
+      }
+    })
+
     const disposePool = webServer.register({kind:'exact',path:'/plugins/qwenwork-models/pool',handler:poolHandler(accountPool, webLogin, models)})
     const dispose = webServer.register({
       kind: 'exact',
@@ -470,12 +424,7 @@ export function apply(ctx, config) {
             provider: PROVIDER,
             pool: accountPool().status(),
             message: cause instanceof Error ? cause.message : String(cause),
-            models: KNOWN_MODELS.map(entry => ({
-            id: entry.id,
-            name: entry.name,
-            vision: entry.vision === true,
-            ...models().get(entry.id),
-          })),
+            models: modelRows(),
           })
           return
         }
@@ -492,12 +441,7 @@ export function apply(ctx, config) {
           baseUrl: credential.baseUrl,
           expiresAt: new Date(credential.expiresAtMs).toLocaleString(),
           keyPrefix: credential.accessKey.slice(0, 9),
-          models: KNOWN_MODELS.map(entry => ({
-            id: entry.id,
-            name: entry.name,
-            vision: entry.vision === true,
-            ...models().get(entry.id),
-          })),
+          models: modelRows(),
         })
       },
     })
@@ -542,12 +486,13 @@ export function apply(ctx, config) {
 export async function __probeRenewal() {
   const before = loadCredential()
   const after = await credentialManager.get({force:true})
-  return {changed:before.accessKey !== after.accessKey, expiresBefore:new Date(before.expiresAtMs).toISOString(), expiresAfter:new Date(after.expiresAtMs).toISOString(), ...credentialManager.status()}
+  return {changed:before?.accessKey !== after.accessKey, expiresBefore:new Date(before?.expiresAtMs ?? 0).toISOString(), expiresAfter:new Date(after.expiresAtMs).toISOString(), ...credentialManager.status()}
 }
 
 /** 供离线自测：解一次凭证（只回报结构，不回传密钥本体）。 */
 export function __probeCredential() {
   const credential = loadCredential()
+  if (!credential) throw new Error('磁盘上没有可读的千问办公凭证缓存')
   return {
     baseUrl: credential.baseUrl,
     expiresAt: new Date(credential.expiresAtMs).toISOString(),

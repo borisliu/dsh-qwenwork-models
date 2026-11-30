@@ -12,7 +12,7 @@
 - `.gitignore` 已建，排除 node_modules / tgz / 日志
 - README 合规化：使用前提、非官方声明、账号风险自负、不代登录
 - 设置面板顶部已加醒目警告条（非官方 · 仅限本人账号自用）
-- 50 项测试全部通过
+- 96 项测试全部通过
 - 打包验证：19 个文件，无测试/诊断文件混入
 - 产物：`D:\youxi\_pack\qwenwork-tools-dsh-qwenwork-models-1.6.0.tgz`
 

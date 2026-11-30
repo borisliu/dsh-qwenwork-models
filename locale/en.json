@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "QwenWork Models",
-    "description": "Exposes the chat models of your locally signed-in QwenWork desktop app as a Harness provider. Unofficial local integration, for your own account only."
+    "description": "Exposes the chat models of your locally signed-in QwenWork desktop app as a Harness provider, including flagship (premium) deployments and both upstream protocols. Unofficial local integration, for your own account only."
   },
   "section": {
     "label": "QwenWork Models"
