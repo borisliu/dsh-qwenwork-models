@@ -16,3 +16,11 @@ test('desktop-only anthropic model is treated as text-only because that endpoint
 test('builtin table covers the flagship deployment',()=>{const ids=FLAGSHIP_MODELS.map(m=>m.id);for(const id of ['pro','flash','qwen4-max','qwen3.8-max-preview','qwen3.8-flash','deepseek-v4-pro','deepseek-flash','glm-5.3','glm-5.3-flash'])assert.ok(ids.includes(id),id);assert.equal(FLAGSHIP_MODELS.filter(m=>m.protocol===OPENAI).length,5);assert.equal(FLAGSHIP_MODELS.filter(m=>m.protocol===ANTHROPIC).length,4)});
 
 test('catalog falls back to the builtin table when the desktop log is unreadable',()=>{const c=createCatalog({readDesktop:()=>{throw new Error('日志读不到')}});const list=c.refresh();assert.equal(list.length,FLAGSHIP_MODELS.length);assert.equal(c.get('deepseek-v4-pro').protocol,OPENAI);assert.equal(c.get('不存在的模型'),null)});
+
+test('every builtin model declares a positive maxOutputTokens',()=>{for(const m of FLAGSHIP_MODELS){assert.ok(Number.isSafeInteger(m.maxOutputTokens)&&m.maxOutputTokens>0,`${m.id} missing maxOutputTokens`)}});
+
+test('deepseek and glm entries are marked as reasoning because they emit reasoning tokens',()=>{for(const id of ['deepseek-v4-pro','deepseek-flash','glm-5.3','glm-5.3-flash']){const m=FLAGSHIP_MODELS.find(e=>e.id===id);assert.equal(m.reasoning,true,id)}});
+
+test('mergeCatalog keeps the builtin maxOutputTokens when the desktop refreshes other fields',()=>{const merged=mergeCatalog(FLAGSHIP_MODELS,[{id:'deepseek-flash',name:'DeepSeek',protocol:OPENAI,vision:true,reasoning:true,contextWindow:900000}]);const m=merged.find(e=>e.id==='deepseek-flash');assert.equal(m.maxOutputTokens,128000);assert.equal(m.contextWindow,900000)});
+
+test('a desktop-only model carries no maxOutputTokens so the adapter falls back to the configured default',()=>{const merged=mergeCatalog(FLAGSHIP_MODELS,[{id:'new-one',name:'n',protocol:OPENAI,vision:false,reasoning:false,contextWindow:1000000}]);assert.equal(merged.find(e=>e.id==='new-one').maxOutputTokens,undefined)});
