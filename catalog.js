@@ -15,17 +15,27 @@ import { DESKTOP_ROAMING } from './safe-storage.js'
 export const OPENAI = 'openai'
 export const ANTHROPIC = 'anthropic'
 
-/** 实测结论：id、显示名、协议、视觉、推理、上下文窗口。 */
+/**
+ * 实测结论：id、显示名、协议、视觉、推理、上下文窗口、输出上限。
+ *
+ * maxOutputTokens 的来源：
+ *  - deepseek / glm 四个模型取 dsh-xdpool 对同名模型声明的值（同一类上游）。
+ *  - Qwen 系列在 xdpool 里没有对应项，取 xdpool 在 1M 上下文模型上的常见值 64000。
+ *  - 这些是「上限」不是预占；实测 9 个模型均接受 128000，取小值只会更保守。
+ *
+ * reasoning 标志：deepseek / glm 四个模型实测会产出 reasoning token，
+ * 原先标 false 与实测不符。
+ */
 export const FLAGSHIP_MODELS = [
-  { id: 'pro', name: '高级 Pro', protocol: OPENAI, vision: false, reasoning: true, contextWindow: 1000000 },
-  { id: 'flash', name: '标准 Standard', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000 },
-  { id: 'qwen4-max', name: 'Qwen4-Max', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000 },
-  { id: 'qwen3.8-max-preview', name: 'Qwen3.8-Max', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000 },
-  { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000 },
-  { id: 'deepseek-v4-pro', name: 'Deepseek-V4-Pro', protocol: OPENAI, vision: true, reasoning: false, contextWindow: 1000000 },
-  { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', protocol: OPENAI, vision: true, reasoning: false, contextWindow: 1000000 },
-  { id: 'glm-5.3', name: 'GLM-5.3', protocol: OPENAI, vision: false, reasoning: false, contextWindow: 1000000 },
-  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', protocol: OPENAI, vision: true, reasoning: false, contextWindow: 1000000 },
+  { id: 'pro', name: '高级 Pro', protocol: OPENAI, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'flash', name: '标准 Standard', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'qwen4-max', name: 'Qwen4-Max', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'qwen3.8-max-preview', name: 'Qwen3.8-Max', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', protocol: ANTHROPIC, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'deepseek-v4-pro', name: 'Deepseek-V4-Pro', protocol: OPENAI, vision: true, reasoning: true, contextWindow: 1000000, maxOutputTokens: 128000 },
+  { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', protocol: OPENAI, vision: true, reasoning: true, contextWindow: 1000000, maxOutputTokens: 128000 },
+  { id: 'glm-5.3', name: 'GLM-5.3', protocol: OPENAI, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', protocol: OPENAI, vision: true, reasoning: true, contextWindow: 1000000, maxOutputTokens: 131072 },
 ]
 
 /** 桌面端日志目录：logs/<时间戳>/main.log。 */
