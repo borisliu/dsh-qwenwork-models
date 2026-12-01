@@ -1,9 +1,11 @@
-// 桌面端的两把钥匙都在本机：
+// 桌面端的两把钥匙都在本机，三个平台各有一把：
 //  - Windows：Local State 里的 os_crypt.encrypted_key 是 DPAPI 封装的 safeStorage 主密钥；
 //    有了它，就能解开桌面端用 safeStorage 加密的 auth-v2.dat / engine-maas-key.dat。
 //    DPAPI 只有 Windows 的 CryptUnprotectData 能解，Node 没有内置绑定，只能借 powershell.exe 代劳。
 //  - Linux：没有 Local State。Electron 把主密钥放进系统钥匙环（Secret Service）的
 //    Chromium 条目里，密文是 "v11" + 16 字节 IV + AES-128-CBC。插件只读该条目，不改写。
+//  - macOS：主密钥在登录钥匙环的通用密码条目「QwenWorkCN Safe Storage」里，
+//    密文是 "v10" + AES-128-CBC，IV 固定为 16 个空格。
 // 这里单独成文件，是为了让凭证读取、模型目录、签发链路都只依赖这一处密钥来源，
 // 也方便测试注入一个假的 unprotect 实现。
 import { readFileSync } from 'node:fs'
@@ -12,16 +14,28 @@ import path from 'node:path'
 import { createDecipheriv, pbkdf2Sync } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { keyringPassword, KEYRING_SALT, KEYRING_ITERATIONS } from './keyring.js'
+import { keychainPassword, KEYCHAIN_SALT, KEYCHAIN_ITERATIONS } from './keychain.js'
 
-// 转发密钥环常量，调用方只依赖本模块即可（跨平台适配集中在这里）。
-export { KEYRING_SALT, KEYRING_ITERATIONS }
+// 转发钥匙环常量，调用方只依赖本模块即可（跨平台适配集中在这里）。
+export { KEYRING_SALT, KEYRING_ITERATIONS, KEYCHAIN_SALT, KEYCHAIN_ITERATIONS }
 
 export const IS_WINDOWS = process.platform === 'win32'
+export const IS_MACOS = process.platform === 'darwin'
 
-/** 桌面端的 Electron userData 目录：Windows 在 %APPDATA%，其它平台在 XDG 配置目录。 */
+/** macOS 上 Electron safeStorage 写死的 IV：16 个空格。 */
+const MAC_IV = Buffer.from('                ', 'utf8')
+
+/**
+ * 桌面端的 Electron userData 目录：
+ *  - Windows：%APPDATA%
+ *  - macOS：~/Library/Application Support
+ *  - Linux：XDG 配置目录
+ */
 export const DESKTOP_ROAMING = IS_WINDOWS
   ? path.join(process.env.APPDATA ?? path.join(homedir(), 'AppData', 'Roaming'), 'QwenWorkCN')
-  : path.join(process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config'), 'QwenWorkCN')
+  : IS_MACOS
+    ? path.join(homedir(), 'Library', 'Application Support', 'QwenWorkCN')
+    : path.join(process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config'), 'QwenWorkCN')
 
 /** 插件自己的数据目录（账号池、模型设置、保管密钥）。 */
 export const PLUGIN_DATA_DIR = IS_WINDOWS
@@ -82,11 +96,27 @@ export function linuxKeyFromKeyring({ password } = {}) {
 }
 
 /**
+ * macOS：用钥匙环密码 + Chromium 的 PBKDF2 规则派生 AES-128 密钥。
+ * 返回值只用来解 v10 密文，长度固定 16 字节。
+ *
+ * 与 Linux 的区别只有两点：密码来自 macOS 钥匙环（不是 Secret Service），
+ * 迭代次数是 1003（Linux 是 1 轮）。
+ */
+export function macKeyFromKeychain({ password } = {}) {
+  const secret = password ?? keychainPassword()
+  if (!Buffer.isBuffer(secret) || secret.length === 0) {
+    throw new Error('macOS 钥匙环返回了空的 safeStorage 密码。')
+  }
+  return pbkdf2Sync(secret, KEYCHAIN_SALT, KEYCHAIN_ITERATIONS, 16, 'sha1')
+}
+
+/**
  * 取 safeStorage 主密钥。
  * - Windows：32 字节 AES-256 密钥（DPAPI 解包）。
  * - Linux：16 字节 AES-128 密钥（钥匙环 + PBKDF2）。
+ * - macOS：16 字节 AES-128 密钥（钥匙环 + PBKDF2）。
  *
- * 两者长度不同是协议决定的，调用方应把它当作不透明密钥交给 safeStorageDecrypt。
+ * 长度不同是协议决定的，调用方应把它当作不透明密钥交给 safeStorageDecrypt。
  * unprotect / password / platform 可注入，便于离线测试。
  */
 export function osCryptKey({
@@ -97,6 +127,12 @@ export function osCryptKey({
   platform = process.platform,
 } = {}) {
   if (useCache && cachedOsCryptKey) return cachedOsCryptKey
+
+  if (platform === 'darwin') {
+    const key = macKeyFromKeychain({ password })
+    if (useCache && platform === process.platform) cachedOsCryptKey = key
+    return key
+  }
 
   if (platform !== 'win32') {
     const key = linuxKeyFromKeyring({ password })
@@ -140,14 +176,24 @@ export function resetOsCryptKeyCache() {
 }
 
 /**
- * 解 Electron safeStorage 密文，按文件头的版本号自动分派：
- *   - v10：AES-256-GCM（Windows，密钥 32 字节）
- *   - v11：AES-128-CBC + PKCS7（Linux，密钥 16 字节）
+ * 解 Electron safeStorage 密文，按文件头的版本号分派：
+ *   - v10 + 32 字节密钥：AES-256-GCM（Windows）
+ *   - v10 + 16 字节密钥：AES-128-CBC + 固定 IV（macOS）
+ *   - v11：AES-128-CBC + 文件头里的 IV（Linux）
+ *
+ * 注意同一个 "v10" 头在 Windows 与 macOS 上是两套不同的加密方式，
+ * 只能靠密钥长度区分：Windows 的主密钥 32 字节，macOS 的是 16 字节。
+ * 这样「文件头 + 密钥长度」就足以还原算法，不依赖运行平台的判断，
+ * 同一份密文在任何机器上都用同一条规则解开。
  */
 export function safeStorageDecrypt(file, key) {
   const raw = readFileSync(file)
   const version = raw.subarray(0, 3).toString()
-  if (version === 'v10') return decryptV10(raw, key)
+  if (version === 'v10') {
+    if (key.length === 32) return decryptV10(raw, key)
+    if (key.length === 16) return decryptV10Mac(raw, key)
+    throw new Error('v10 密文需要 32 字节（AES-256-GCM）或 16 字节（AES-128-CBC）密钥，实际拿到 ' + key.length + ' 字节。')
+  }
   if (version === 'v11') return decryptV11(raw, key)
   throw new Error('文件不是 Electron v10/v11 加密格式：' + file)
 }
@@ -161,6 +207,23 @@ function decryptV10(raw, key) {
   const decipher = createDecipheriv('aes-256-gcm', key, nonce)
   decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(cipher), decipher.final()]).toString('utf8')
+}
+
+/**
+ * macOS：v10 = AES-128-CBC。
+ *
+ * 两个细节，缺一不可：
+ *  - IV 不落在文件里：Electron 写死成 16 个空格（0x20），密文紧跟在 "v10" 后面；
+ *  - 末尾是标准 PKCS7 填充。
+ */
+function decryptV10Mac(raw, key) {
+  if (key.length !== 16) {
+    throw new Error('v10 密文需要 16 字节 AES-128 密钥，实际拿到 ' + key.length + ' 字节。')
+  }
+  const decipher = createDecipheriv('aes-128-cbc', key, MAC_IV)
+  decipher.setAutoPadding(false)
+  const plain = Buffer.concat([decipher.update(raw.subarray(3)), decipher.final()])
+  return stripPadding(plain).toString('utf8').replace(/[\t \x00]+$/, '')
 }
 
 /**
@@ -179,11 +242,7 @@ function decryptV11(raw, key) {
   const body = raw.subarray(19)
   const decipher = createDecipheriv('aes-128-cbc', key, iv)
   decipher.setAutoPadding(false)
-  let plain = Buffer.concat([decipher.update(body), decipher.final()])
-
-  // 去 PKCS7 填充：末字节是重复次数。
-  const pad = plain[plain.length - 1]
-  if (pad >= 1 && pad <= 16) plain = plain.subarray(0, plain.length - pad)
+  let plain = stripPadding(Buffer.concat([decipher.update(body), decipher.final()]))
 
   let text = plain.toString('utf8').replace(/[\t \x00]+$/, '')
   if (text.startsWith('{')) return text
@@ -195,6 +254,16 @@ function decryptV11(raw, key) {
   const at = text.indexOf('{')
   if (at >= 0) return text.slice(at)
   return text
+}
+
+/**
+ * 去掉 PKCS7 填充：末字节是重复次数。
+ * 桌面端偶尔把填充写成尾部空白（0x20），所以只在末字节落在 1..16 时才按它剥。
+ */
+function stripPadding(plain) {
+  const pad = plain[plain.length - 1]
+  if (pad >= 1 && pad <= 16) return plain.subarray(0, plain.length - pad)
+  return plain
 }
 
 /**

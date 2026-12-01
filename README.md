@@ -16,6 +16,11 @@ DeepSeek Harness 的一个模型 provider，于是模型选择器里会多出一
   再解密桌面端写下的 `engine-maas-key.dat`。读取后端优先 `secret-tool`，其次 `python3-dbus`；
   两者都不可用时，可改用设置页里的 **「网页登录添加账号」**，那条链路只走官方 HTTPS 接口，
   不依赖本机任何加密文件。
+- **macOS**：同样需要本机已登录的千问办公桌面端。桌面端把 safeStorage 主密钥存在
+  **登录钥匙环的通用密码条目**（服务名 `QwenWorkCN Safe Storage`、账户名 `QwenWorkCN Key`）里，
+  插件会**只读**地取出它，再解密桌面端写下的 `auth-v2.dat`。读取只调用系统的
+  `security find-generic-password`；首次访问若被系统拦下，允许一次即可。
+  钥匙环读不到时，同样可改用 **「网页登录添加账号」**。
 - 无论哪个平台，插件都**不代为登录、不伪造身份、不分享或导出账号**；
   凭证过期或授权失效时只提示你自己去恢复。
 - **这是非官方的本地集成**，与千问办公/阿里无隶属关系，也未获其认可或授权。它可能因客户端更新而失效。
@@ -65,7 +70,7 @@ DeepSeek Harness 的一个模型 provider，于是模型选择器里会多出一
 | 能力 | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | 加载插件、列出模型目录 | ✅ | ✅ | ✅ |
-| 读取桌面端凭证（客户端模式） | ✅ DPAPI | ✅ 系统钥匙环 | ❌ 未适配 |
+| 读取桌面端凭证（客户端模式） | ✅ DPAPI | ✅ 系统钥匙环 | ✅ 登录钥匙环 |
 | 网页登录添加账号 | ✅ | ✅ | ✅ |
 | 账号池凭证落盘 | ✅ DPAPI | ✅ AES-256-GCM（密钥 0600） | ✅ AES-256-GCM（密钥 0600） |
 
@@ -73,7 +78,13 @@ DeepSeek Harness 的一个模型 provider，于是模型选择器里会多出一
 - **Linux**：桌面端把同一把密钥放在**系统钥匙环**（Secret Service，条目 `application=QwenWorkCN`），
   插件按 Chromium 的 PBKDF2 规则派生出 AES-128 密钥来解 `v11` 密文；**只读，不新增/修改/删除任何条目**。
   前提是 `gnome-keyring`（或 KWallet）已解锁，且装了 `secret-tool` 或 `python3-dbus`。
+- **macOS**：桌面端把同一把密钥放在**登录钥匙环**的通用密码条目
+  （服务名 `QwenWorkCN Safe Storage`、账户名 `QwenWorkCN Key`），
+  插件按 Chromium 的 PBKDF2 规则（1003 轮）派生 AES-128 密钥来解 `v10` 密文；
+  **只读，不新增/修改/删除任何条目**。
 - 钥匙环不可用时，插件会给出可读的提示，请改用**设置 → 千问办公模型 → 网页登录添加账号**。
+- 三个平台的密文格式并不相同（Windows `v10`/GCM、Linux `v11`/CBC、macOS `v10`/CBC），
+  插件按**文件头 + 密钥长度**分派，不看运行平台，因此同一份密文在任何机器上都是同一条规则解开。
 
 ## 安装
 
@@ -113,7 +124,8 @@ plugin_manager install_bundle  target=<本包目录或已安装位置>
   - 其它平台：`$XDG_CONFIG_HOME/dsh-qwenwork-models/`（默认 `~/.config/dsh-qwenwork-models/`），
     用 **AES-256-GCM** 加密，主密钥单独放在同目录的 `vault.key`（权限 0600），原子写入。
 - 桌面端的加密文件（Windows 的 `auth-v2.dat` / `Local State`、Linux 的 `auth-v2.dat`、
-  `engine-maas-key.dat`）只读取，不写入、不修改；Linux 上也不修改系统钥匙环里的任何条目。
+  macOS 的 `auth-v2.dat`、`engine-maas-key.dat`）只读取，不写入、不修改；
+  Linux 上也不修改系统钥匙环里的任何条目，macOS 上同样只读登录钥匙环，不新增/修改/删除条目。
 - 不打印、不导出密钥；管理接口限制本机、同源、JSON 与自定义管理头。
 - 卸载插件不会自动删除账号池文件。
 
@@ -130,6 +142,11 @@ plugin_manager install_bundle  target=<本包目录或已安装位置>
   登录态本身过期时仍需在千问办公重新登录。
 - **Linux 需要可用的系统钥匙环**：`gnome-keyring`（或 KWallet）已解锁，且本机装有
   `secret-tool` 或 `python3-dbus`。钥匙环不可用时只能用「网页登录添加账号」。
+- **macOS 需要能读登录钥匙环**：桌面端登录过一次，钥匙串已解锁。
+  macOS 首次访问钥匙环条目时可能弹一次授权窗，允许后不再询问；
+  读不到时同样只能用「网页登录添加账号」。
+- **macOS 上桌面端不写 MaaS 凭证缓存**：插件会直接用桌面端登录态重新签发，
+  行为与其它平台一致，只是少了「读缓存」这一步。
 - 模型目录以桌面端留存的目录为准；桌面端从未启动过时只能用内置清单。
 - 图片能力按模型逐个实测，不是所有模型都支持；设置里给不支持的模型勾了「图片」会被上游拒绝。
 - 推理模型会先消耗推理 token，`max_tokens` 给太小可能只拿到推理、正文为空。

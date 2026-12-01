@@ -8,9 +8,10 @@
 //
 // 内置表里的协议与视觉能力都是真机探过的结论，日志里的 is_vl 只作为新模型的线索：
 // Anthropic 端点实测拒绝图片入参（上游 400），所以那一路的视觉一律按不支持处理。
-import { readdirSync, readFileSync, statSync, existsSync, openSync } from 'node:fs'
-import path from 'node:path'
-import { DESKTOP_ROAMING } from './safe-storage.js'
+import { latestDesktopLog, readTail } from './desktop-log.js'
+
+// 日志定位逻辑在 desktop-log.js 里，模型目录与客户端身份共用同一套路径。
+export { latestDesktopLog }
 
 export const OPENAI = 'openai'
 export const ANTHROPIC = 'anthropic'
@@ -37,43 +38,6 @@ export const FLAGSHIP_MODELS = [
   { id: 'glm-5.3', name: 'GLM-5.3', protocol: OPENAI, vision: false, reasoning: true, contextWindow: 1000000, maxOutputTokens: 64000 },
   { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', protocol: OPENAI, vision: true, reasoning: true, contextWindow: 1000000, maxOutputTokens: 131072 },
 ]
-
-/** 桌面端日志目录：logs/<时间戳>/main.log。 */
-function logsRoot() {
-  return path.join(DESKTOP_ROAMING, 'logs')
-}
-
-/** 最新的 main.log 路径；没有就返回 null。 */
-export function latestDesktopLog() {
-  const root = logsRoot()
-  if (!existsSync(root)) return null
-  let best = null
-  let bestTime = 0
-  for (const dir of readdirSync(root)) {
-    const file = path.join(root, dir, 'main.log')
-    try {
-      const st = statSync(file)
-      if (st.isFile() && st.mtimeMs > bestTime) { bestTime = st.mtimeMs; best = file }
-    } catch {
-      // 没有 main.log 的目录直接跳过。
-    }
-  }
-  return best
-}
-
-/** 只读文件尾部，避免桌面端日志很大时把内存吃满。 */
-function readTail(file, maxBytes = 16 * 1024 * 1024) {
-  const size = statSync(file).size
-  if (size <= maxBytes) return readFileSync(file, 'utf8')
-  const fd = openSync(file, 'r')
-  try {
-    const buf = Buffer.alloc(maxBytes)
-    fd.readSync(buf, 0, maxBytes, size - maxBytes)
-    return buf.toString('utf8')
-  } finally {
-    fd.closeSync()
-  }
-}
 
 /**
  * 从桌面端日志里解析服务端下发的模型目录。

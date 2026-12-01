@@ -5,7 +5,7 @@
  *
  *   登录态（Electron safeStorage 加密）
  *     → POST {gateway}/api/desktop-sessions  换 MaaS access key
- *     → 结果缓存在 %USERPROFILE%\.qwenworkcn\engine-maas-key.dat
+ *     → 结果缓存在桌面端自己的用户目录（Windows: %USERPROFILE%\.qwenworkcn\engine-maas-key.dat）
  *     → OpenAI 兼容端点 {baseUrl}/chat/completions
  *                 或 Anthropic 端点 {baseUrl}/messages
  *
@@ -37,7 +37,7 @@ import { createWebLogin } from './web-login.js'
 import { createWatchdog } from './watchdog.js'
 import { createModelSettings, DEFAULT_CONTEXT_WINDOW } from './model-settings.js'
 import { createCatalog, ANTHROPIC } from './catalog.js'
-import { createMinter } from './mint.js'
+import { createMinter, sessionIdentityHeaders } from './mint.js'
 
 import { osCryptKey, safeStorageDecrypt, PLUGIN_DATA_DIR } from './safe-storage.js'
 
@@ -103,8 +103,9 @@ function credentialHint() {
 function loadCredential() {
   const cachePath = firstExisting(MAAS_CACHE_CANDIDATES)
   if (!cachePath) return null
-  // Windows 用 DPAPI 解 os_crypt 主密钥；Linux 用钥匙环里的密码派生 AES-128 密钥。
-  // 两种平台都只读桌面端写下的缓存，不改写、不代为登录。
+  // 主密钥按平台来：Windows 用 DPAPI 解 os_crypt 主密钥；Linux 与 macOS 用
+  // 各自的钥匙环密码派生 AES-128 密钥。三种平台都只读桌面端写下的缓存，
+  // 不改写、不代为登录。
   let key
   try {
     key = osCryptKey()
@@ -112,8 +113,9 @@ function loadCredential() {
     throw new Error(cause instanceof Error ? cause.message : String(cause))
   }
 
-  // Windows 上是 v10（AES-256-GCM），Linux 上是 v11（AES-128-CBC）；
-  // safeStorageDecrypt 自己按文件头分派，这里只挡住不认识的格式。
+  // Windows 上是 v10（AES-256-GCM），Linux 上是 v11（AES-128-CBC），
+  // macOS 上是 v10（AES-128-CBC）；
+  // safeStorageDecrypt 自己按文件头与密钥长度分派，这里只挡住不认识的格式。
   const raw = readFileSync(cachePath)
   const version = raw.subarray(0, 3).toString()
   if (version !== 'v10' && version !== 'v11') {
@@ -160,7 +162,8 @@ function loadCredential() {
 }
 
 /** 用桌面端登录态重新签发一张 MaaS 凭证（只在磁盘缓存不可用时用）。 */
-const minter = createMinter()
+// 身份头按运行平台给出：Windows/Linux 沿用原来的固定值，macOS 照抄本机桌面端那一组。
+const minter = createMinter({ headers: sessionIdentityHeaders() })
 
 const credentialManager = createCredentialManager({
   read: loadCredential,

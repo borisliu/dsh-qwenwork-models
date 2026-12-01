@@ -13,20 +13,36 @@
 // 这里只读桌面端的登录态，不写回任何桌面端文件。
 import { createHash } from 'node:crypto'
 import { readDesktopAuth } from './safe-storage.js'
+import { desktopIdentityHeaders } from './desktop-identity.js'
 
-/** 客户端身份头：网关据此识别调用方，缺了会被判成签名不合法。 */
+/**
+ * 客户端身份头：网关据此识别调用方，缺了会被判成签名不合法。
+ *
+ * 这里描述的是签发登录态的那个桌面端，而不是当前跑插件的机器：
+ * Windows 版千问办公发的是 win32/x64/2.2.1/qwork，这里保持原样不动。
+ */
 export function clientIdentityHeaders(appVersion = '2.2.1', releaseVersion = '26112207') {
   return {
     'X-QwenWork-Version': appVersion,
     'X-QwenWork-Release-Version': releaseVersion,
     'X-QwenWork-Build': releaseVersion,
-    // 这里描述的是签发登录态的那个桌面端，而不是当前跑插件的机器：
-    // 千问办公桌面端只有 Windows 版，所以这个值固定是 win32。
     'X-QwenWork-Platform': 'win32',
     'X-QwenWork-Arch': 'x64',
     'X-QwenWork-Channel': 'stable',
     'X-QwenWork-App-Mode': 'qwork',
   }
+}
+
+/**
+ * 按运行平台给出客户端身份头。
+ *
+ * - Windows / Linux：沿用固定的 Windows 身份（历史行为不变）。
+ * - macOS：照抄本机桌面端发过的那一组（日志 → 本机文件 → 兜底），
+ *   因为 macOS 版桌面端发的是 darwin/arm64/standard，和 Windows 那组不一样。
+ */
+export function sessionIdentityHeaders(platform = process.platform) {
+  if (platform !== 'darwin') return clientIdentityHeaders()
+  return desktopIdentityHeaders()
 }
 
 /**
