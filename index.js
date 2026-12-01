@@ -247,13 +247,18 @@ function createAdapter(settings) {
     async resolveModel(provider, model) {
       const entry = catalog.get(model)
       const cfg = models().get(model, { inputModalities: defaultModalities(entry) })
+      // 输出上限优先取模型级声明，其次退回插件配置里的兜底值。
+      const perModelMaxTokens = cfg.maxOutputTokens ?? entry?.maxOutputTokens
+      const maxTokens = Number.isSafeInteger(perModelMaxTokens) && perModelMaxTokens > 0
+        ? perModelMaxTokens
+        : defaultMaxTokens
       return {
         provider,
         id: model,
         name: entry?.name ?? model,
         inputModalities: cfg.inputModalities,
         context: { contextWindow: cfg.contextWindow ?? entry?.contextWindow ?? contextWindow },
-        defaultMaxTokens,
+        defaultMaxTokens: maxTokens,
       }
     },
 
