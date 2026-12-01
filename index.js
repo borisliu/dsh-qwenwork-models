@@ -205,7 +205,7 @@ function createAdapter(settings) {
     : DEFAULT_CONTEXT_WINDOW
   const defaultMaxTokens = Number.isSafeInteger(settings?.maxOutputTokens) && settings.maxOutputTokens > 0
     ? settings.maxOutputTokens
-    : 8192
+    : 32768
 
   return {
     providerInfo(provider) {
@@ -373,7 +373,7 @@ function createAdapter(settings) {
 }
 
 export function apply(ctx, config) {
-  const settings = { contextWindow: 200000, maxOutputTokens: 8192, ...config }
+  const settings = { contextWindow: 200000, maxOutputTokens: 32768, ...config }
   ctx.effect(() => {
     // Only exchange within five minutes of expiry. Never generate chat to renew.
     watchdog = createWatchdog({pool: accountPool(), intervalMs: 60000})

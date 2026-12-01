@@ -8,4 +8,6 @@
       config:
         # 千问办公的模型目录没有声明上下文长度，按经验值兜底
         contextWindow: 200000
-        maxOutputTokens: 8192
+        # 输出上限：内置目录已按模型给出值（catalog.js），
+        # 这里只是桌面端发现的新模型的兜底。8192 会让长回答被截断。
+        maxOutputTokens: 32768
